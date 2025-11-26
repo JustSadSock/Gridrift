@@ -42,6 +42,11 @@
           <div class="label">Score</div>
           <div class="value" id="score-text">0</div>
         </div>
+        <div class="stat timing">
+          <div class="label">Next Tick</div>
+          <div class="tickbar"><span id="tick-progress"></span></div>
+          <div class="queued" id="queued-action">--</div>
+        </div>
         <div class="stat perks">
           <div class="label">Perks</div>
           <div class="perk-list" id="perk-icons"></div>
@@ -124,6 +129,7 @@
           </div>
         </div>
         <p class="microcopy">Hazards pulse in cycles; nodes recharge your rig. Read the grid and act a beat early.</p>
+        <p class="microcopy">Telegraphs show where danger will land on the next tick—step aside before the bar fills.</p>
         <button class="primary" id="help-close">Back</button>
       </div>
     </div>

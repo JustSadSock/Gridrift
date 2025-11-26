@@ -7,6 +7,8 @@ const hpBar = document.getElementById('hp-bar');
 const hpText = document.getElementById('hp-text');
 const energyBar = document.getElementById('energy-bar');
 const energyText = document.getElementById('energy-text');
+const tickProgress = document.getElementById('tick-progress');
+const queuedAction = document.getElementById('queued-action');
 const perkIcons = document.getElementById('perk-icons');
 const titleScreen = document.getElementById('title-screen');
 const gridWrapper = document.getElementById('grid-wrapper');
@@ -38,6 +40,11 @@ export function renderUI(state, events = [], lerp = 0) {
     energyText.textContent = `${p.energy.toFixed(1)} / ${p.maxEnergy}`;
     waveText.textContent = state.wave;
     scoreText.textContent = p.score;
+    if (tickProgress) tickProgress.style.transform = `scaleX(${Math.min(1, lerp || 0)})`;
+    if (queuedAction) {
+      const q = state.ui.queuedAction;
+      queuedAction.textContent = q ? q.type.toLowerCase() : '--';
+    }
     perkIcons.innerHTML = '';
     p.perks.forEach((perk) => {
       const div = document.createElement('div');

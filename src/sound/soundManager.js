@@ -46,6 +46,7 @@ function blip(freq = 220, duration = 0.08, volume = 0.2) {
 }
 
 function noise(duration = 0.2, volume = 0.15) {
+  if (!audioCtx) return;
   const bufferSize = audioCtx.sampleRate * duration;
   const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
   const data = buffer.getChannelData(0);

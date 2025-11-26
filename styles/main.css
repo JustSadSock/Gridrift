@@ -181,6 +181,31 @@ button:active {
   font-size: 0.85rem;
 }
 
+.stat.timing .tickbar {
+  height: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  margin: 0.25rem 0;
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stat.timing .tickbar span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-amber), var(--accent-cyan));
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 0.08s ease-out;
+}
+
+.stat.timing .queued {
+  font-size: 0.7rem;
+  letter-spacing: 0.5px;
+  color: rgba(255, 255, 255, 0.8);
+  text-transform: uppercase;
+}
+
 .grid-wrapper {
   display: flex;
   justify-content: center;
@@ -200,6 +225,17 @@ button:active {
   background: repeating-linear-gradient(0deg, transparent 0 20px, rgba(0, 0, 0, 0.03) 20px 22px),
     repeating-linear-gradient(90deg, transparent 0 20px, rgba(0, 0, 0, 0.03) 20px 22px);
   overflow: hidden;
+}
+
+.grid::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent-amber);
+  opacity: calc(0.05 + 0.35 * var(--tick-progress, 0));
+  pointer-events: none;
+  transition: opacity 0.08s ease-out;
+  mix-blend-mode: multiply;
 }
 
 .cell {

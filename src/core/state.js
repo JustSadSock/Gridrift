@@ -101,7 +101,7 @@ export function createInitialState() {
     rngSeed: Date.now() % 2147483647,
     pendingPerkChoices: [],
     perkDraft: [],
-    ui: { paused: false, perkSelection: false, title: true, help: false, gameOver: false },
+    ui: { paused: false, perkSelection: false, title: true, help: false, gameOver: false, queuedAction: null },
     settings: { master: 0.8, sfx: 0.9, music: 0.45, shake: true, debug: false },
     logs: [],
     lastInput: null,
