@@ -1,1 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gridrift: Tick Tactics</title>
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div id="title-screen" class="screen visible">
+      <div class="title-block">
+        <h1>Gridrift: <span>Tick Tactics</span></h1>
+        <p class="tagline">Tactical ticks on a collapsing grid.</p>
+        <div class="title-buttons">
+          <button id="btn-start" class="primary">Start Run</button>
+          <button id="btn-settings" class="ghost">Settings</button>
+          <button id="btn-help" class="ghost">Help</button>
+        </div>
+        <div class="microcopy">Ticks don’t wait. Shape the grid before it shapes you.</div>
+      </div>
+      <div class="title-pattern" aria-hidden="true"></div>
+    </div>
 
+    <div id="hud" class="hud hidden">
+      <div class="hud-row">
+        <div class="stat">
+          <div class="label">HP</div>
+          <div class="bar"><div class="fill hp" id="hp-bar"></div></div>
+          <div class="value" id="hp-text">10 / 10</div>
+        </div>
+        <div class="stat">
+          <div class="label">Energy</div>
+          <div class="bar"><div class="fill energy" id="energy-bar"></div></div>
+          <div class="value" id="energy-text">3 / 3</div>
+        </div>
+        <div class="stat small">
+          <div class="label">Wave</div>
+          <div class="value" id="wave-text">1</div>
+        </div>
+        <div class="stat small">
+          <div class="label">Score</div>
+          <div class="value" id="score-text">0</div>
+        </div>
+        <div class="stat timing">
+          <div class="label">Next Tick</div>
+          <div class="tickbar"><span id="tick-progress"></span></div>
+          <div class="queued" id="queued-action">--</div>
+        </div>
+        <div class="stat perks">
+          <div class="label">Perks</div>
+          <div class="perk-list" id="perk-icons"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="grid-wrapper" class="grid-wrapper hidden">
+      <div id="grid" class="grid"></div>
+      <div id="effects-layer" class="effects-layer"></div>
+      <div id="touch-controls" class="touch hidden">
+        <div class="dpad">
+          <button data-dir="up">▲</button>
+          <div>
+            <button data-dir="left">◀</button>
+            <button data-dir="down">▼</button>
+            <button data-dir="right">▶</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button data-act="attack">Strike</button>
+          <button data-act="dash">Dash</button>
+          <button data-act="line">Pulse</button>
+          <button data-act="phase">Phase</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="perk-panel" class="modal hidden">
+      <div class="modal-content">
+        <h2>Interlude: Pick a Circuit</h2>
+        <p class="microcopy">Each choice etches into the grid’s memory.</p>
+        <div id="perk-options" class="perk-options"></div>
+        <button id="perk-confirm" class="primary">Lock In (Enter)</button>
+      </div>
+    </div>
+
+    <div id="pause-screen" class="modal hidden">
+      <div class="modal-content narrow">
+        <h2>Paused</h2>
+        <div class="microcopy">The grid holds its breath.</div>
+        <div class="settings">
+          <label>Master Volume <input type="range" id="vol-master" min="0" max="1" step="0.01"></label>
+          <label>SFX Volume <input type="range" id="vol-sfx" min="0" max="1" step="0.01"></label>
+          <label>Music Volume <input type="range" id="vol-music" min="0" max="1" step="0.01"></label>
+          <label><input type="checkbox" id="toggle-shake" checked> Screen Shake</label>
+          <label><input type="checkbox" id="toggle-debug"> Debug Overlay (H)</label>
+        </div>
+        <div class="button-row">
+          <button id="btn-resume" class="primary">Resume</button>
+          <button id="btn-exit" class="ghost">Back to Title</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="help-screen" class="modal hidden">
+      <div class="modal-content wide">
+        <h2>Controls &amp; Tactics</h2>
+        <div class="two-col">
+          <div>
+            <h3>Desktop</h3>
+            <ul>
+              <li>Move: WASD / Arrows</li>
+              <li>Melee: Space</li>
+              <li>Dash: Shift</li>
+              <li>Pulse: E</li>
+              <li>Phase: Q</li>
+              <li>Confirm / Start: Enter</li>
+              <li>Pause: Esc / P</li>
+              <li>Debug: H</li>
+            </ul>
+          </div>
+          <div>
+            <h3>Mobile</h3>
+            <ul>
+              <li>Use the on-screen arrows to move.</li>
+              <li>Buttons trigger Strike, Dash, Pulse, Phase.</li>
+            </ul>
+            <p class="microcopy">Ticks are absolute. Inputs queue for the next beat.</p>
+          </div>
+        </div>
+        <p class="microcopy">Hazards pulse in cycles; nodes recharge your rig. Read the grid and act a beat early.</p>
+        <p class="microcopy">Telegraphs show where danger will land on the next tick—step aside before the bar fills.</p>
+        <button class="primary" id="help-close">Back</button>
+      </div>
+    </div>
+
+    <div id="game-over" class="modal hidden">
+      <div class="modal-content">
+        <h2>Run Terminated</h2>
+        <div class="microcopy">The grid remembers your drift.</div>
+        <div id="game-over-details"></div>
+        <div class="button-row">
+          <button id="btn-restart" class="primary">Restart Run</button>
+          <button id="btn-title" class="ghost">Back to Title</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="debug-overlay" class="debug hidden"></div>
+  </div>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
