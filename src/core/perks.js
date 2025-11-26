@@ -1,37 +1,122 @@
-import { log } from './state.js';
-
-export const PERK_POOL = [
-  { id: 'hp1', name: 'Redundant Plating', desc: '+1 max HP, heal 1.', apply: (p) => { p.maxHp += 1; p.hp = Math.min(p.hp + 1, p.maxHp); } },
-  { id: 'push', name: 'Recoil Edge', desc: 'Melee pushes targets back.', apply: (p) => p.perks.push({ id: 'push', value: 1 }) },
-  { id: 'trail', name: 'Sparking Wake', desc: 'Dash leaves hazards for 2 ticks.', apply: (p) => p.perks.push({ id: 'trail', value: 2 }) },
-  { id: 'range', name: 'Extended Pulse', desc: 'Line Pulse range +1.', apply: (p) => p.perks.push({ id: 'range', value: 1 }) },
-  { id: 'energy', name: 'Capacitor Mesh', desc: 'Energy +1, regen faster.', apply: (p) => { p.maxEnergy += 1; p.energy = p.maxEnergy; p.perks.push({ id: 'energyRegen', value: 0.5 }); } },
-  { id: 'speed', name: 'Ticklighter', desc: 'Action cooldowns shrink.', apply: (p) => p.perks.push({ id: 'speed', value: 0.1 }) },
-  { id: 'shield', name: 'Kill Shield', desc: 'Gain shield on kill.', apply: (p) => p.perks.push({ id: 'shieldOnKill', value: 1 }) },
-  { id: 'score', name: 'Signal Amplifier', desc: 'Score gains x1.2.', apply: (p) => p.perks.push({ id: 'score', value: 0.2 }) },
-  { id: 'dash', name: 'Overstep', desc: 'Dash range +1.', apply: (p) => p.perks.push({ id: 'dashRange', value: 1 }) },
-  { id: 'node', name: 'Node Whisper', desc: 'Nodes grant energy & shield.', apply: (p) => p.perks.push({ id: 'nodeBoost', value: 1 }) },
-  { id: 'pulseBurn', name: 'Hot Rail', desc: 'Pulse ignites hazards early.', apply: (p) => p.perks.push({ id: 'pulseBurn', value: 1 }) },
-  { id: 'phase', name: 'Echo Step', desc: 'Phase leaves decoy hazard.', apply: (p) => p.perks.push({ id: 'phaseHazard', value: 1 }) },
+// Perk definitions and selection helpers.
+export const perkPool = [
+  {
+    id: 'hp-plus',
+    name: 'Redundancy',
+    desc: '+1 max HP and heal 1.',
+    tags: ['survival'],
+    apply(player) {
+      player.maxHp += 1;
+      player.hp = Math.min(player.maxHp, player.hp + 1);
+    },
+  },
+  {
+    id: 'push-strike',
+    name: 'Vector Slash',
+    desc: 'Strike pushes enemies 1 cell.',
+    tags: ['control', 'damage'],
+    apply(player) {
+      player.perks.push({ id: 'push-strike', data: {} });
+    },
+  },
+  {
+    id: 'dash-trail',
+    name: 'Ion Trail',
+    desc: 'Dash leaves a pulsing hazard trail.',
+    tags: ['mobility', 'grid'],
+    apply(player) {
+      player.perks.push({ id: 'dash-trail', data: {} });
+    },
+  },
+  {
+    id: 'pulse-range',
+    name: 'Extended Pulse',
+    desc: 'Pulse reaches +1 cell.',
+    tags: ['damage'],
+    apply(player) {
+      player.perks.push({ id: 'pulse-range', data: {} });
+    },
+  },
+  {
+    id: 'energy-regen',
+    name: 'Cycle Sync',
+    desc: 'Energy regenerates faster.',
+    tags: ['economy'],
+    apply(player) {
+      player.perks.push({ id: 'energy-regen', data: {} });
+    },
+  },
+  {
+    id: 'speed',
+    name: 'Clockstep',
+    desc: 'Cooldowns tick 10% faster.',
+    tags: ['mobility'],
+    apply(player) {
+      player.perks.push({ id: 'speed', data: {} });
+    },
+  },
+  {
+    id: 'shield-on-kill',
+    name: 'Echo Shield',
+    desc: 'Gain 1 shield for 2 ticks on kill.',
+    tags: ['survival'],
+    apply(player) {
+      player.perks.push({ id: 'shield-on-kill', data: {} });
+    },
+  },
+  {
+    id: 'score-mult',
+    name: 'Auditor',
+    desc: 'Score +25% per kill.',
+    tags: ['economy'],
+    apply(player) {
+      player.perks.push({ id: 'score-mult', data: {} });
+    },
+  },
+  {
+    id: 'phase-breach',
+    name: 'Breach',
+    desc: 'Phase ignores hazards and grants brief invuln.',
+    tags: ['mobility', 'survival'],
+    apply(player) {
+      player.perks.push({ id: 'phase-breach', data: {} });
+    },
+  },
+  {
+    id: 'hazard-harmony',
+    name: 'Harmony',
+    desc: 'Standing on hazards grants +1 energy.',
+    tags: ['grid', 'economy'],
+    apply(player) {
+      player.perks.push({ id: 'hazard-harmony', data: {} });
+    },
+  },
+  {
+    id: 'line-charge',
+    name: 'Rail Lance',
+    desc: 'Pulse deals +1 and stuns line enemies.',
+    tags: ['damage', 'control'],
+    apply(player) {
+      player.perks.push({ id: 'line-charge', data: {} });
+    },
+  },
+  {
+    id: 'dash-reset',
+    name: 'Skiptrace',
+    desc: 'Dash cooldown reduced by 1.',
+    tags: ['mobility'],
+    apply(player) {
+      player.perks.push({ id: 'dash-reset', data: {} });
+    },
+  },
 ];
 
-export function rollPerks(rngFn) {
-  const candidates = [];
-  const pool = [...PERK_POOL];
-  for (let i = 0; i < 3; i++) {
-    const idx = Math.floor(rngFn() * pool.length);
-    candidates.push(pool.splice(idx, 1)[0]);
+export function draftPerks(rng, count = 3) {
+  const picks = [];
+  const pool = [...perkPool];
+  for (let i = 0; i < count && pool.length; i++) {
+    const idx = Math.floor(rng() * pool.length);
+    picks.push(pool.splice(idx, 1)[0]);
   }
-  return candidates;
-}
-
-export function applyPerkChoice(state, perk) {
-  const player = state.players[0];
-  perk.apply(player);
-  player.perks.push({ id: perk.id, name: perk.name, desc: perk.desc });
-  log(state, { type: 'perk', perk: perk.id });
-}
-
-export function perkValue(player, id) {
-  return player.perks.filter((p) => p.id === id).reduce((a, b) => a + (b.value || 0), 0);
+  return picks;
 }

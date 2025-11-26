@@ -1,169 +1,137 @@
-import { cloneState, Actions, DIRECTIONS, isWalkable, cellAt, inBounds } from './state.js';
-import { decideEnemyAction, spawnWave } from './enemies.js';
-import { applyPerkChoice, perkValue, rollPerks } from './perks.js';
+// Pure tick step function: previous state + inputs -> next state + events
+// Designed to be deterministic for future replays or multiplayer lockstep.
+import { Actions, DIRECTIONS, HAZARD_TYPES, STATUS_TYPES, cloneState, cellAt, inBounds, isWalkable, seededRandom } from './state.js';
+import { decideEnemyAction, spawnEnemies } from './enemies.js';
+import { draftPerks } from './perks.js';
 
-// Pure function to produce next state
-export function stepGame(prev, inputs) {
-  const state = cloneState(prev);
-  const start = performance.now();
-  state.tick += 1;
-  state.effects = [];
-  handleHazards(state);
-  const player = state.players[0];
-  if (player.hp <= 0) return state;
+const actionPriority = ['DASH', 'PHASE', 'LINE', 'ATTACK', 'MOVE', 'IDLE'];
 
-  const playerAction = pickPlayerAction(state, inputs[0] || {});
-  const enemyActions = state.enemies.map((e) => decideEnemyAction(state, e, player));
-  resolveActions(state, playerAction, enemyActions);
-  cleanup(state);
-  checkWave(state);
-  state.lastTickDuration = performance.now() - start;
-  return state;
-}
-
-function handleHazards(state) {
-  // Toggle hazards based on tick cycles
-  state.layout.forEach((row, y) => {
-    row.forEach((cell, x) => {
-      if (cell.type === 'hazard') {
-        const cycle = (state.tick + cell.hazardCycle) % 4;
-        cell.active = cycle < 2;
-      }
-    });
-  });
-  // Remove expired hazards spawned by controller/perks
-  state.hazards = state.hazards.filter((h) => h.until > state.tick);
-  state.hazards.forEach((h) => {
-    const cell = cellAt(state, h.x, h.y);
-    if (cell) cell.active = true;
+function applyCooldowns(entity, factor = 1) {
+  Object.keys(entity.cooldowns).forEach((k) => {
+    if (entity.cooldowns[k] > 0) entity.cooldowns[k] = Math.max(0, entity.cooldowns[k] - factor);
   });
 }
 
-function pickPlayerAction(state, input) {
-  const player = state.players[0];
-  // Prioritize dash > cast > attack > move
-  if (input.dash && player.cooldowns.dash <= 0 && player.energy >= 1) {
-    return Actions.dash(input.dir || player.facing);
-  }
-  if (input.line && player.cooldowns.line <= 0 && player.energy >= 1) {
-    return Actions.line(input.dir || player.facing);
-  }
-  if (input.phase && player.cooldowns.phase <= 0 && player.energy >= 1) {
-    return Actions.phase(input.target || { x: player.x, y: player.y });
-  }
-  if (input.attack && player.cooldowns.attack <= 0) {
-    return Actions.attack(input.dir || player.facing);
-  }
-  if (input.dir) return Actions.move(input.dir);
-  return Actions.idle();
+function hasPerk(player, id) {
+  return player.perks.some((p) => p.id === id);
 }
 
-function resolveActions(state, playerAction, enemyActions) {
-  const player = state.players[0];
-  const desiredPositions = new Map();
-  const enemyDesired = [];
-
-  // Player action resolution
-  resolvePlayer(state, playerAction, desiredPositions);
-
-  // Enemy actions
-  state.enemies.forEach((enemy, idx) => {
-    const action = enemyActions[idx] || Actions.idle();
-    enemyDesired.push({ enemy, action });
-  });
-
-  // Execute movement first
-  const occupied = new Set([`${player.x},${player.y}`]);
-  state.enemies.forEach((e) => occupied.add(`${e.x},${e.y}`));
-
-  // Move player
-  if (desiredPositions.has('player')) {
-    const next = desiredPositions.get('player');
-    if (!occupied.has(`${next.x},${next.y}`) && isWalkable(state, next.x, next.y)) {
-      occupied.delete(`${player.x},${player.y}`);
-      player.x = next.x; player.y = next.y;
-      occupied.add(`${player.x},${player.y}`);
-    }
-  }
-
-  // Move enemies
-  enemyDesired.forEach(({ enemy, action }) => {
-    if (action.type === 'MOVE' || action.type === 'DASH') {
-      const steps = action.type === 'DASH' ? 2 + perkValue(state.players[0], 'dashRange') : 1;
-      let nx = enemy.x; let ny = enemy.y;
-      for (let i = 0; i < steps; i++) {
-        const dir = DIRECTIONS[action.dir];
-        const tx = nx + dir.x; const ty = ny + dir.y;
-        if (isWalkable(state, tx, ty)) { nx = tx; ny = ty; }
-      }
-      if (!occupied.has(`${nx},${ny}`)) {
-        occupied.delete(`${enemy.x},${enemy.y}`);
-        enemy.x = nx; enemy.y = ny;
-        occupied.add(`${enemy.x},${enemy.y}`);
-      }
-    }
-  });
-
-  // Attacks after movement
-  resolveAttacks(state, playerAction, enemyDesired);
+function dirToVector(dir) {
+  return DIRECTIONS[dir] || { x: 0, y: 0 };
 }
 
-function resolvePlayer(state, action, desiredPositions) {
-  const player = state.players[0];
-  const dir = DIRECTIONS[action.dir] || { x: 0, y: 0 };
+function moveEntity(state, entity, dir, phased = false) {
+  const v = dirToVector(dir);
+  const nx = entity.x + v.x;
+  const ny = entity.y + v.y;
+  if (isWalkable(state, nx, ny, phased)) {
+    entity.x = nx;
+    entity.y = ny;
+    return true;
+  }
+  return false;
+}
+
+function applyDamage(target, amount) {
+  let remaining = amount;
+  if (target.shield && target.shield > 0) {
+    const absorb = Math.min(target.shield, remaining);
+    target.shield -= absorb;
+    remaining -= absorb;
+  }
+  if (remaining > 0) {
+    target.hp -= remaining;
+  }
+}
+
+function resolvePlayerAction(state, player, action, events, rng) {
+  if (!action) return;
   switch (action.type) {
     case 'MOVE': {
-      const tx = player.x + dir.x;
-      const ty = player.y + dir.y;
-      if (isWalkable(state, tx, ty)) desiredPositions.set('player', { x: tx, y: ty });
-      player.facing = action.dir;
-      break;
-    }
-    case 'DASH': {
-      const range = 2 + perkValue(player, 'dashRange');
-      let tx = player.x; let ty = player.y;
-      for (let i = 0; i < range; i++) {
-        const nx = tx + dir.x; const ny = ty + dir.y;
-        if (isWalkable(state, nx, ny)) { tx = nx; ty = ny; }
-      }
-      desiredPositions.set('player', { x: tx, y: ty });
-      player.cooldowns.dash = Math.max(2 - perkValue(player, 'speed'), 1);
-      player.energy -= 1;
-      spawnTrail(state, player, dir);
-      player.facing = action.dir;
-      break;
-    }
-    case 'LINE': {
-      const range = 2 + perkValue(player, 'range');
-      player.energy -= 1;
-      player.cooldowns.line = Math.max(2 - perkValue(player, 'speed'), 1);
-      player.facing = action.dir;
-      for (let i = 1; i <= range; i++) {
-        const tx = player.x + dir.x * i;
-        const ty = player.y + dir.y * i;
-        damageEnemiesAt(state, tx, ty, 2);
-        if (perkValue(player, 'pulseBurn')) igniteHazard(state, tx, ty);
-      }
-      break;
-    }
-    case 'PHASE': {
-      const target = action.target;
-      if (!target) break;
-      const dist = Math.abs(target.x - player.x) + Math.abs(target.y - player.y);
-      if (dist <= 2 && isWalkable(state, target.x, target.y)) {
-        player.x = target.x; player.y = target.y;
-        player.energy -= 1;
-        player.cooldowns.phase = Math.max(3 - perkValue(player, 'speed'), 1);
-        if (perkValue(player, 'phaseHazard')) state.hazards.push({ x: target.x, y: target.y, until: state.tick + 2 });
+      const phased = player.status.some((s) => s.type === STATUS_TYPES.phased);
+      if (moveEntity(state, player, action.dir, phased)) {
+        events.push({ type: 'player-move', id: player.id, to: { x: player.x, y: player.y } });
+        state.summary.tilesMoved += 1;
+        player.facing = action.dir;
       }
       break;
     }
     case 'ATTACK': {
-      const tx = player.x + dir.x;
-      const ty = player.y + dir.y;
-      damageEnemiesAt(state, tx, ty, 2, { push: perkValue(player, 'push') });
-      player.cooldowns.attack = Math.max(1 - perkValue(player, 'speed'), 0);
+      if (player.cooldowns.attack > 0) break;
+      player.cooldowns.attack = Math.max(1, 2 - player.speed * 0.05);
       player.facing = action.dir;
+      const v = dirToVector(action.dir);
+      const tx = player.x + v.x;
+      const ty = player.y + v.y;
+      events.push({ type: 'player-attack', origin: { x: player.x, y: player.y }, dir: action.dir });
+      state.enemies.forEach((e) => {
+        if (e.x === tx && e.y === ty) {
+          applyDamage(e, 2);
+          if (hasPerk(player, 'push-strike')) {
+            moveEntity(state, e, action.dir, false);
+          }
+          events.push({ type: 'hit', target: e.id, amount: 2 });
+        }
+      });
+      break;
+    }
+    case 'DASH': {
+      if (player.cooldowns.dash > 0) break;
+      player.cooldowns.dash = hasPerk(player, 'dash-reset') ? 2 : 3;
+      player.facing = action.dir;
+      const v = dirToVector(action.dir);
+      let nx = player.x + v.x * 2;
+      let ny = player.y + v.y * 2;
+      if (!isWalkable(state, nx, ny, true)) {
+        nx = player.x + v.x;
+        ny = player.y + v.y;
+      }
+      player.x = nx;
+      player.y = ny;
+      events.push({ type: 'player-dash', to: { x: nx, y: ny }, dir: action.dir });
+      if (hasPerk(player, 'dash-trail')) {
+        state.hazards.push({ type: HAZARD_TYPES.pulse, x: nx - v.x, y: ny - v.y, timer: 1, damage: 1 });
+      }
+      break;
+    }
+    case 'LINE': {
+      if (player.cooldowns.line > 0 || player.energy <= 0) break;
+      const extraRange = hasPerk(player, 'pulse-range') ? 1 : 0;
+      player.energy -= 1;
+      player.cooldowns.line = 3;
+      const v = dirToVector(action.dir);
+      player.facing = action.dir;
+      events.push({ type: 'player-line', dir: action.dir });
+      for (let i = 1; i <= 3 + extraRange; i++) {
+        const tx = player.x + v.x * i;
+        const ty = player.y + v.y * i;
+        if (!inBounds(tx, ty)) break;
+        state.enemies.forEach((e) => {
+          if (e.x === tx && e.y === ty) {
+            applyDamage(e, hasPerk(player, 'line-charge') ? 3 : 2);
+            if (hasPerk(player, 'line-charge')) e.stunned = 1;
+            events.push({ type: 'hit', target: e.id, amount: 2 });
+          }
+        });
+        state.projectiles.push({ from: { x: player.x, y: player.y }, to: { x: tx, y: ty }, ttl: 1 });
+      }
+      break;
+    }
+    case 'PHASE': {
+      if (player.cooldowns.phase > 0 || player.energy <= 0) break;
+      const { target } = action;
+      const dist = Math.abs(target.x - player.x) + Math.abs(target.y - player.y);
+      if (dist > 2) break;
+      if (!isWalkable(state, target.x, target.y, true)) break;
+      player.energy -= 1;
+      player.cooldowns.phase = 3;
+      player.status.push({ type: STATUS_TYPES.phased, duration: 2 });
+      if (hasPerk(player, 'phase-breach')) {
+        player.shield = Math.max(player.shield, 2);
+      }
+      player.x = target.x;
+      player.y = target.y;
+      events.push({ type: 'player-phase', to: target });
       break;
     }
     default:
@@ -171,138 +139,262 @@ function resolvePlayer(state, action, desiredPositions) {
   }
 }
 
-function resolveAttacks(state, playerAction, enemyDesired) {
-  const player = state.players[0];
-  // Player damage intake
-  enemyDesired.forEach(({ enemy, action }) => {
-    if (enemy.hp <= 0) return;
-    switch (action.type) {
-      case 'ATTACK': {
-        const dir = DIRECTIONS[action.dir];
-        const tx = enemy.x + dir.x; const ty = enemy.y + dir.y;
-        if (tx === player.x && ty === player.y) applyDamage(state, player, enemy.damage);
-        break;
-      }
-      case 'SHOOT': {
-        const dir = DIRECTIONS[action.dir];
-        for (let i = 1; i <= 4; i++) {
-          const tx = enemy.x + dir.x * i; const ty = enemy.y + dir.y * i;
-          if (!inBounds(tx, ty) || cellAt(state, tx, ty)?.type === 'wall') break;
-          state.projectiles.push({ x: tx, y: ty, until: state.tick + 1 });
-          if (tx === player.x && ty === player.y) applyDamage(state, player, enemy.damage);
+function updateHazards(state, events) {
+  const nextHazards = [];
+  state.hazards.forEach((h) => {
+    const newHazard = { ...h, timer: h.timer - 1 };
+    if (newHazard.timer <= 0) {
+      events.push({ type: 'hazard-trigger', hazard: h });
+      state.players.forEach((p) => {
+        if (p.x === h.x && p.y === h.y) {
+          applyDamage(p, h.damage || 1);
+          state.summary.damageTaken += h.damage || 1;
         }
-        break;
-      }
-      case 'CAST_HAZARD': {
-        action.pattern.forEach((p) => state.hazards.push({ x: p.x, y: p.y, until: state.tick + 3 }));
-        break;
-      }
-      default:
-        break;
+      });
+      state.enemies.forEach((e) => {
+        if (e.x === h.x && e.y === h.y) applyDamage(e, h.damage || 1);
+      });
+    } else {
+      nextHazards.push(newHazard);
     }
   });
-
-  // Player offensive actions already handled in resolvePlayer; now tick cooldowns and energy regen
-  tickPlayer(state);
-  tickEnemies(state);
+  state.hazards = nextHazards;
 }
 
-function tickPlayer(state) {
-  const player = state.players[0];
-  ['dash', 'line', 'phase', 'attack'].forEach((k) => {
-    if (player.cooldowns[k] > 0) player.cooldowns[k] -= 1;
+function updateNodes(state, events) {
+  state.players.forEach((p) => {
+    const cell = cellAt(state, p.x, p.y);
+    if (cell && cell.type === 'node') {
+      p.energy = Math.min(p.maxEnergy, p.energy + 1);
+      events.push({ type: 'node', at: { x: p.x, y: p.y } });
+    }
+    if (cell && cell.type === 'hazard' && hasPerk(p, 'hazard-harmony')) {
+      p.energy = Math.min(p.maxEnergy, p.energy + 1);
+    }
   });
-  const regen = 0.05 + perkValue(player, 'energyRegen');
-  player.energy = Math.min(player.maxEnergy, player.energy + regen);
-  // Hazards damage player
-  if (isHazard(state, player.x, player.y)) applyDamage(state, player, 1);
-  const cell = cellAt(state, player.x, player.y);
-  if (cell?.type === 'node') {
-    player.energy = Math.min(player.maxEnergy, player.energy + 0.5 + perkValue(player, 'nodeBoost'));
-    player.shield = Math.min(3, player.shield + perkValue(player, 'nodeBoost'));
-  }
 }
 
-function tickEnemies(state) {
-  state.enemies = state.enemies.filter((e) => e.hp > 0);
+function removeDead(state, events) {
+  state.enemies = state.enemies.filter((e) => {
+    if (e.hp <= 0) {
+      events.push({ type: 'enemy-dead', id: e.id, kind: e.kind });
+      state.summary.kills[e.kind] = (state.summary.kills[e.kind] || 0) + 1;
+      state.players[0].score += hasPerk(state.players[0], 'score-mult') ? 12 : 10;
+      if (hasPerk(state.players[0], 'shield-on-kill')) {
+        state.players[0].shield = Math.max(state.players[0].shield, 1);
+        state.players[0].status.push({ type: STATUS_TYPES.shield, duration: 2 });
+      }
+      return false;
+    }
+    return true;
+  });
+  state.players = state.players.filter((p) => p.hp > 0);
 }
 
-function applyDamage(state, target, dmg) {
-  let actual = dmg;
-  if (target.shield) {
-    const absorbed = Math.min(target.shield, dmg);
-    target.shield -= absorbed;
-    actual -= absorbed;
-  }
-  if (actual <= 0) return;
-  target.hp -= actual;
-  state.effects.push({ type: 'hit', x: target.x, y: target.y, tick: state.tick });
+function spawnHazardsFromLayout(state, tick, events) {
+  state.layout.forEach((row, y) => {
+    row.forEach((cell, x) => {
+      if (cell.type === 'hazard') {
+        const cycle = (tick + cell.hazardCycle) % 4;
+        if (cycle === 0) {
+          const type = cell.hazardSeed || HAZARD_TYPES.pulse;
+          const hazard = { type, x, y, timer: type === HAZARD_TYPES.slow ? 3 : 2, damage: type === HAZARD_TYPES.phase ? 0 : 1 };
+          state.hazards.push(hazard);
+          events.push({ type: 'hazard-arm', hazard });
+        }
+      }
+    });
+  });
 }
 
-function damageEnemiesAt(state, x, y, dmg, opts = {}) {
+function applyEnemyActions(state, planned, events) {
+  planned.forEach(({ enemy, action }) => {
+    if (action.type === 'MOVE') moveEntity(state, enemy, action.dir, false);
+    if (action.type === 'ATTACK') {
+      const v = dirToVector(action.dir);
+      const tx = enemy.x + v.x;
+      const ty = enemy.y + v.y;
+      state.players.forEach((p) => {
+        if (p.x === tx && p.y === ty) {
+          applyDamage(p, enemy.damage);
+          state.summary.damageTaken += enemy.damage;
+          events.push({ type: 'hit-player', from: enemy.id, amount: enemy.damage });
+        }
+      });
+    }
+    if (action.type === 'DASH') {
+      moveEntity(state, enemy, action.dir, true);
+      moveEntity(state, enemy, action.dir, true);
+      events.push({ type: 'enemy-dash', id: enemy.id });
+    }
+    if (action.type === 'FIRE') {
+      const v = dirToVector(action.dir);
+      for (let i = 1; i < state.gridSize; i++) {
+        const tx = enemy.x + v.x * i;
+        const ty = enemy.y + v.y * i;
+        if (!inBounds(tx, ty)) break;
+        state.projectiles.push({ from: { x: enemy.x, y: enemy.y }, to: { x: tx, y: ty }, hostile: true, ttl: 1 });
+      }
+      events.push({ type: 'enemy-fire', id: enemy.id, dir: action.dir });
+    }
+    if (action.type === 'SEED_HAZARD') {
+      const c = action.center;
+      const tiles = [
+        { x: c.x, y: c.y },
+        { x: c.x + 1, y: c.y },
+        { x: c.x - 1, y: c.y },
+        { x: c.x, y: c.y + 1 },
+        { x: c.x, y: c.y - 1 },
+      ];
+      tiles.forEach((t) => {
+        if (inBounds(t.x, t.y)) state.hazards.push({ type: HAZARD_TYPES.pulse, x: t.x, y: t.y, timer: 2, damage: enemy.damage });
+      });
+      events.push({ type: 'hazard-seed', tiles });
+    }
+    if (action.type === 'SLAM') {
+      const v = dirToVector(action.dir);
+      for (let i = 1; i <= 2; i++) {
+        const tx = enemy.x + v.x * i;
+        const ty = enemy.y + v.y * i;
+        state.players.forEach((p) => {
+          if (p.x === tx && p.y === ty) {
+            applyDamage(p, enemy.damage + 1);
+            state.summary.damageTaken += enemy.damage + 1;
+            events.push({ type: 'hit-player', from: enemy.id, amount: enemy.damage + 1 });
+          }
+        });
+      }
+    }
+  });
+}
+
+function resolveProjectiles(state, events) {
+  const nextProjectiles = [];
+  state.projectiles.forEach((p) => {
+    state.players.forEach((pl) => {
+      if (pl.x === p.to.x && pl.y === p.to.y) {
+        applyDamage(pl, 1);
+        state.summary.damageTaken += 1;
+        events.push({ type: 'hit-player', from: 'projectile', amount: 1 });
+      }
+    });
+    state.enemies.forEach((e) => {
+      if (!p.hostile && e.x === p.to.x && e.y === p.to.y) {
+        applyDamage(e, 1);
+        events.push({ type: 'hit', target: e.id, amount: 1 });
+      }
+    });
+    if (p.ttl > 1) nextProjectiles.push({ ...p, ttl: p.ttl - 1 });
+  });
+  state.projectiles = nextProjectiles;
+}
+
+function tickStatuses(state) {
+  state.players.forEach((p) => {
+    p.status = p.status
+      .map((s) => ({ ...s, duration: s.duration - 1 }))
+      .filter((s) => s.duration > 0);
+    if (!p.status.some((s) => s.type === STATUS_TYPES.shield)) {
+      p.shield = Math.max(0, p.shield - 1);
+    }
+  });
   state.enemies.forEach((e) => {
-    if (e.x === x && e.y === y && e.hp > 0) {
-      e.hp -= dmg;
-      if (opts.push) {
-        const dir = { x: Math.sign(e.x - state.players[0].x), y: Math.sign(e.y - state.players[0].y) };
-        const nx = e.x + dir.x; const ny = e.y + dir.y;
-        if (isWalkable(state, nx, ny)) { e.x = nx; e.y = ny; }
-      }
-      if (e.hp <= 0) {
-        state.players[0].score += Math.floor(10 * (1 + perkValue(state.players[0], 'score')));
-        if (perkValue(state.players[0], 'shieldOnKill')) state.players[0].shield += 1;
-      }
-      state.effects.push({ type: 'hit', x, y, tick: state.tick });
-    }
+    if (e.stunned) e.stunned -= 1;
   });
 }
 
-function isHazard(state, x, y) {
-  const cell = cellAt(state, x, y);
-  if (cell?.type === 'hazard' && cell.active) return true;
-  return state.hazards.some((h) => h.x === x && h.y === y && h.until > state.tick);
+function regenEnergy(state) {
+  state.players.forEach((p) => {
+    const rate = hasPerk(p, 'energy-regen') ? 0.5 : 0.25;
+    p.energy = Math.min(p.maxEnergy, p.energy + rate);
+  });
 }
 
-function spawnTrail(state, player, dir) {
-  if (!perkValue(player, 'trail')) return;
-  const tx = player.x - dir.x; const ty = player.y - dir.y;
-  if (inBounds(tx, ty)) state.hazards.push({ x: tx, y: ty, until: state.tick + 2 });
+function playerQueuedAction(player, input) {
+  if (!input) return Actions.idle();
+  return input;
 }
 
-function igniteHazard(state, x, y) {
-  const cell = cellAt(state, x, y);
-  if (cell && cell.type === 'hazard') cell.active = true;
+function newWave(state, rng, events) {
+  const spawnCount = Math.min(6, 3 + Math.floor(state.wave * 0.8));
+  const fresh = spawnEnemies(state, spawnCount, rng);
+  state.enemies.push(...fresh);
+  state.wave += 1;
+  events.push({ type: 'wave-start', wave: state.wave });
 }
 
-function cleanup(state) {
-  state.projectiles = state.projectiles.filter((p) => p.until > state.tick);
-  state.effects = state.effects.filter((e) => state.tick - e.tick < 3);
-}
-
-function checkWave(state) {
-  if (state.enemies.length === 0 && !state.ui.gameOver) {
-    // Wave complete
-    state.wave += 1;
+function maybePerkDraft(state, rng, events) {
+  if (state.enemies.length === 0 && !state.ui.perkSelection) {
     state.ui.perkSelection = true;
-    state.perkDraft = rollPerks(Math.random);
-    state.ui.paused = true;
+    state.perkDraft = draftPerks(rng, 3);
+    events.push({ type: 'perk-draft', options: state.perkDraft });
   }
-  const player = state.players[0];
-  if (player.hp <= 0 && !state.ui.gameOver) {
+}
+
+export function stepGame(prevState, inputsForTick) {
+  const state = cloneState(prevState);
+  const events = [];
+  const rng = seededRandom(state.rngSeed + state.tick);
+  const start = performance.now ? performance.now() : Date.now();
+
+  if (state.ui.title || state.ui.perkSelection || state.ui.help || state.ui.gameOver || state.ui.paused) {
+    return { state, events };
+  }
+
+  // hazard seeds from layout each cycle
+  spawnHazardsFromLayout(state, state.tick, events);
+
+  // Determine player actions
+  const planned = state.players.map((p, idx) => ({ player: p, action: playerQueuedAction(p, inputsForTick[idx]) }));
+  // Sort by priority
+  planned.sort((a, b) => actionPriority.indexOf(a.action.type) - actionPriority.indexOf(b.action.type));
+  planned.forEach(({ player, action }) => resolvePlayerAction(state, player, action, events, rng));
+
+  // Enemy decision phase
+  const enemyPlans = state.enemies
+    .filter((e) => !e.stunned)
+    .map((enemy) => ({ enemy, action: decideEnemyAction(state, enemy) }));
+
+  applyEnemyActions(state, enemyPlans, events);
+
+  // Projectiles resolve
+  resolveProjectiles(state, events);
+
+  // Hazard countdowns and triggers
+  updateHazards(state, events);
+
+  // Nodes and passive energy
+  updateNodes(state, events);
+  regenEnergy(state);
+
+  // Cooldowns, statuses
+  state.players.forEach((p) => {
+    const factor = hasPerk(p, 'speed') ? 1.1 : 1;
+    applyCooldowns(p, factor);
+  });
+  state.enemies.forEach((e) => applyCooldowns(e));
+  tickStatuses(state);
+
+  removeDead(state, events);
+
+  if (state.players.length === 0) {
     state.ui.gameOver = true;
-    state.ui.paused = true;
+    events.push({ type: 'game-over' });
   }
-}
 
-export function startWave(state) {
-  state.ui.perkSelection = false;
-  state.ui.paused = false;
-  spawnWave(state);
-}
+  if (state.enemies.length === 0 && !state.ui.gameOver) {
+    if (state.ui.perkSelection) {
+      // wait for player choice
+    } else {
+      newWave(state, rng, events);
+    }
+    maybePerkDraft(state, rng, events);
+  }
 
-export function choosePerk(state, perkId) {
-  const perk = state.perkDraft.find((p) => p.id === perkId);
-  if (!perk) return;
-  applyPerkChoice(state, perk);
-  startWave(state);
+  state.tick += 1;
+  state.countdown = 0;
+  state.rngSeed += 1;
+  state.lastTickDuration = (performance.now ? performance.now() : Date.now()) - start;
+
+  return { state, events };
 }

@@ -1,73 +1,41 @@
-// Game loop handling logic ticks separate from animation frames
-import { stepGame, startWave, choosePerk } from './core/stepGame.js';
-import { createInitialState } from './core/state.js';
-import { renderGrid } from './render/domRenderer.js';
-import { renderUI, showCue } from './render/uiRenderer.js';
-import { playEffect } from './sound/soundManager.js';
-import { updateEffects } from './render/effects.js';
-import { updateDebug } from './debug/debugOverlay.js';
+import { TICK_MS } from './core/state.js';
+import { stepGame } from './core/stepGame.js';
 
-export function createLoop(input) {
-  let state = createInitialState();
+export function createGameLoop(updateFn, renderFn) {
   let lastTick = performance.now();
-  const tickInterval = 250; // ms
+  let accumulator = 0;
+  let running = false;
+  let pendingInput = [];
 
-  function reset() {
-    state = createInitialState();
-    renderUI(state);
-    renderGrid(state);
-  }
+  function tick(now) {
+    if (!running) return;
+    const delta = now - lastTick;
+    lastTick = now;
+    accumulator += delta;
 
-  function tick() {
-    const now = performance.now();
-    if (state.ui.paused || state.ui.title || state.ui.perkSelection || state.ui.gameOver) {
-      lastTick = now;
+    while (accumulator >= TICK_MS) {
+      const { state, events } = updateFn(pendingInput);
+      pendingInput = [];
+      renderFn(state, events, 1);
+      accumulator -= TICK_MS;
     }
-    if (now - lastTick >= tickInterval && !state.ui.paused && !state.ui.title) {
-      const intent = input.poll();
-      state.lastInput = intent;
-      state = stepGame(state, [intent]);
-      renderGrid(state);
-      renderUI(state);
-      updateEffects(state);
-      updateDebug(state);
-      lastTick = now;
-    }
+    const lerp = accumulator / TICK_MS;
+    renderFn(null, null, lerp);
     requestAnimationFrame(tick);
   }
 
-  function start() {
-    state.ui.title = false;
-    state.ui.paused = false;
-    startWave(state);
-    renderGrid(state);
-    renderUI(state);
-    showCue('Wave ' + state.wave);
-    playEffect('waveStart');
-  }
-
-  function restart() {
-    reset();
-    start();
-  }
-
-  function choose(perkId) {
-    choosePerk(state, perkId);
-    playEffect('perk');
-    renderUI(state);
-    renderGrid(state);
-    showCue('Wave ' + state.wave);
-  }
-
-  function togglePause() {
-    state.ui.paused = !state.ui.paused;
-    renderUI(state);
-  }
-
-  function openTitle() {
-    state.ui = { ...state.ui, title: true, gameOver: false, perkSelection: false, paused: true };
-    renderUI(state);
-  }
-
-  return { tick, start, restart, choose, togglePause, openTitle, getState: () => state };
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      lastTick = performance.now();
+      requestAnimationFrame(tick);
+    },
+    stop() {
+      running = false;
+    },
+    queueInput(input) {
+      pendingInput[0] = input;
+    },
+  };
 }

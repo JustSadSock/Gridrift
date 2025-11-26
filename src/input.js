@@ -1,46 +1,56 @@
-import { Actions } from './core/state.js';
+const keyMap = {
+  ArrowUp: { type: 'MOVE', dir: 'up' },
+  ArrowDown: { type: 'MOVE', dir: 'down' },
+  ArrowLeft: { type: 'MOVE', dir: 'left' },
+  ArrowRight: { type: 'MOVE', dir: 'right' },
+  w: { type: 'MOVE', dir: 'up' },
+  s: { type: 'MOVE', dir: 'down' },
+  a: { type: 'MOVE', dir: 'left' },
+  d: { type: 'MOVE', dir: 'right' },
+  ' ': { type: 'ATTACK', dir: 'up' },
+  Shift: { type: 'DASH', dir: 'up' },
+  e: { type: 'LINE', dir: 'up' },
+  q: { type: 'PHASE', target: null },
+};
 
-export function createInputSystem() {
-  const state = { intent: {}, listeners: [] };
-  const keyMap = {
-    ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
-    w: 'up', s: 'down', a: 'left', d: 'right',
-  };
-  function setIntent(partial) {
-    state.intent = { ...state.intent, ...partial };
-    state.listeners.forEach((fn) => fn(state.intent));
-  }
-  function clearTemporal() {
-    state.intent = { dir: state.intent.dir };
-  }
-  window.addEventListener('keydown', (e) => {
-    if (keyMap[e.key]) { setIntent({ dir: keyMap[e.key] }); }
-    if (e.key === ' ') setIntent({ attack: true });
-    if (e.key === 'Shift') setIntent({ dash: true });
-    if (e.key === 'e' || e.key === 'E') setIntent({ line: true });
-    if (e.key === 'q' || e.key === 'Q') setIntent({ phase: true });
-  });
-  window.addEventListener('keyup', () => clearTemporal());
-  return {
-    poll() {
-      const intent = state.intent;
-      clearTemporal();
-      return intent;
-    },
-    onChange(fn) { state.listeners.push(fn); },
-    inject(action) { setIntent(action); },
-  };
+export function createInputBuffer() {
+  return { current: null, lastDir: 'up', queuedAction: null };
 }
 
-export function bindTouchControls(input) {
-  const dpad = document.querySelectorAll('#touch-controls [data-dir]');
-  dpad.forEach((btn) => btn.addEventListener('click', () => input.inject({ dir: btn.dataset.dir })));
-  const acts = document.querySelectorAll('#touch-controls [data-act]');
-  acts.forEach((btn) => btn.addEventListener('click', () => {
-    const act = btn.dataset.act;
-    if (act === 'attack') input.inject({ attack: true });
-    if (act === 'dash') input.inject({ dash: true });
-    if (act === 'line') input.inject({ line: true });
-    if (act === 'phase') input.inject({ phase: true });
-  }));
+export function bindInputHandlers(buffer, ui) {
+  window.addEventListener('keydown', (e) => {
+    if (ui.paused || ui.perkSelection || ui.title || ui.help) return;
+    const action = keyMap[e.key];
+    if (!action) return;
+    e.preventDefault();
+    queueAction(buffer, action);
+  });
+}
+
+export function bindTouchControls(buffer) {
+  const touch = document.getElementById('touch-controls');
+  if (!touch) return;
+  touch.querySelectorAll('button[data-dir]').forEach((btn) => {
+    btn.addEventListener('click', () => queueAction(buffer, { type: 'MOVE', dir: btn.dataset.dir }));
+  });
+  touch.querySelectorAll('button[data-act]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.act;
+      if (act === 'attack') queueAction(buffer, { type: 'ATTACK', dir: buffer.lastDir });
+      if (act === 'dash') queueAction(buffer, { type: 'DASH', dir: buffer.lastDir });
+      if (act === 'line') queueAction(buffer, { type: 'LINE', dir: buffer.lastDir });
+      if (act === 'phase') queueAction(buffer, { type: 'PHASE', target: { x: buffer.lastX || 4, y: buffer.lastY || 4 } });
+    });
+  });
+}
+
+export function queueAction(buffer, action) {
+  if (action.dir) buffer.lastDir = action.dir;
+  buffer.queuedAction = action;
+}
+
+export function consumeInput(buffer) {
+  const action = buffer.queuedAction;
+  buffer.queuedAction = null;
+  return action || { type: 'IDLE' };
 }

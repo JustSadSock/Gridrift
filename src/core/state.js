@@ -1,7 +1,10 @@
 // State definitions and helpers for Gridrift: Tick Tactics
-// Plain data objects to allow serialization and headless simulation.
+// Data-only structures so simulation can run headless or be recorded/replayed.
 
 export const GRID_SIZE = 9;
+export const TICK_MS = 250;
+export const MAX_LOG = 80;
+
 export const DIRECTIONS = {
   up: { x: 0, y: -1 },
   down: { x: 0, y: 1 },
@@ -9,28 +12,55 @@ export const DIRECTIONS = {
   right: { x: 1, y: 0 },
 };
 
+export const HAZARD_TYPES = {
+  pulse: 'pulse',
+  slow: 'slow',
+  phase: 'phase',
+};
+
+export const STATUS_TYPES = {
+  phased: 'phased',
+  shield: 'shield',
+};
+
 export function createLayout() {
-  // 9x9 handcrafted layout with choke points and hazards.
+  // 9x9 handcrafted layout. w=wall, h=pulse hazard, n=node buff, s=slow field seed
   const layout = [];
   const template = [
     'wwwwwwwww',
-    'w...h...w',
+    'w..h...sw',
     'w.w.w.w.w',
     'w.n...n.w',
     'w...w...w',
     'w.n...n.w',
     'w.w.h.w.w',
-    'w...h...w',
+    'w.s.h..tw',
     'wwwwwwwww',
   ];
   template.forEach((row, y) => {
     const cells = [];
     row.split('').forEach((ch, x) => {
       let type = 'empty';
+      let hazardCycle = 0;
+      let hazardSeed = null;
       if (ch === 'w') type = 'wall';
-      if (ch === 'h') type = 'hazard';
+      if (ch === 'h') {
+        type = 'hazard';
+        hazardCycle = (x + y) % 4;
+        hazardSeed = HAZARD_TYPES.pulse;
+      }
       if (ch === 'n') type = 'node';
-      cells.push({ type, hazardCycle: ch === 'h' ? (x + y) % 3 : 0, active: true });
+      if (ch === 's') {
+        type = 'hazard';
+        hazardCycle = (x * 2 + y) % 5;
+        hazardSeed = HAZARD_TYPES.slow;
+      }
+      if (ch === 't') {
+        type = 'hazard';
+        hazardCycle = 0;
+        hazardSeed = HAZARD_TYPES.phase;
+      }
+      cells.push({ type, hazardCycle, active: true, hazardSeed });
     });
     layout.push(cells);
   });
@@ -42,8 +72,8 @@ export function createPlayer() {
     id: 'player',
     x: 4,
     y: 4,
-    hp: 10,
-    maxHp: 10,
+    hp: 12,
+    maxHp: 12,
     energy: 3,
     maxEnergy: 3,
     speed: 1,
@@ -53,6 +83,7 @@ export function createPlayer() {
     cooldowns: { dash: 0, line: 0, phase: 0, attack: 0 },
     shield: 0,
     status: [],
+    queued: null,
   };
 }
 
@@ -66,15 +97,18 @@ export function createInitialState() {
     projectiles: [],
     hazards: [],
     effects: [],
-    wave: 1,
-    rng: Math.random(),
+    wave: 0,
+    rngSeed: Date.now() % 2147483647,
     pendingPerkChoices: [],
     perkDraft: [],
     ui: { paused: false, perkSelection: false, title: true, help: false, gameOver: false },
-    settings: { master: 0.8, sfx: 0.9, music: 0.5, shake: true, debug: false },
+    settings: { master: 0.8, sfx: 0.9, music: 0.45, shake: true, debug: false },
     logs: [],
     lastInput: null,
     lastTickDuration: 0,
+    summary: { kills: {}, damageTaken: 0, tilesMoved: 0, hazardsTriggered: 0, perksChosen: [] },
+    countdown: 0,
+    meta: { firstRunHint: true },
   };
 }
 
@@ -91,9 +125,10 @@ export function cellAt(state, x, y) {
   return state.layout[y][x];
 }
 
-export function isWalkable(state, x, y) {
+export function isWalkable(state, x, y, phased = false) {
   const cell = cellAt(state, x, y);
   if (!cell) return false;
+  if (phased) return true;
   return cell.type !== 'wall';
 }
 
@@ -111,31 +146,10 @@ export const Actions = {
   phase: (target) => ({ type: 'PHASE', target }),
 };
 
-export function baseEnemy(id, kind, x, y) {
-  const stats = {
-    charger: { hp: 5, damage: 2, speed: 1, ai: 'charger' },
-    shooter: { hp: 3, damage: 1, speed: 1, ai: 'shooter' },
-    controller: { hp: 4, damage: 1, speed: 1, ai: 'controller' },
-  }[kind];
-  return {
-    id,
-    kind,
-    x,
-    y,
-    hp: stats.hp,
-    damage: stats.damage,
-    speed: stats.speed,
-    ai: stats.ai,
-    charge: 0,
-    windup: 0,
-    cooldowns: { attack: 0, special: 0 },
-  };
-}
-
 export function log(state, entry) {
   const clone = { tick: state.tick, ...entry };
   state.logs.push(clone);
-  if (state.logs.length > 50) state.logs.shift();
+  if (state.logs.length > MAX_LOG) state.logs.shift();
 }
 
 export function seededRandom(seed) {

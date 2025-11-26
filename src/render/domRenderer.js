@@ -1,78 +1,70 @@
-import { GRID_SIZE, cellAt } from '../core/state.js';
+import { GRID_SIZE } from '../core/state.js';
 
 const gridEl = document.getElementById('grid');
 const effectsLayer = document.getElementById('effects-layer');
 
-export function renderGrid(state) {
-  if (!gridEl) return;
-  if (!gridEl.dataset.ready) buildGrid();
-  renderCells(state);
-  renderEntities(state);
-  renderProjectiles(state);
+function ensureGrid() {
+  if (gridEl.childElementCount === GRID_SIZE * GRID_SIZE) return;
+  gridEl.innerHTML = '';
+  for (let i = 0; i < GRID_SIZE * GRID_SIZE; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    gridEl.appendChild(cell);
+  }
 }
 
-function buildGrid() {
-  gridEl.innerHTML = '';
+function index(x, y) {
+  return y * GRID_SIZE + x;
+}
+
+export function renderGrid(state, events = [], lerp = 0) {
+  ensureGrid();
+  const cells = gridEl.children;
+
   for (let y = 0; y < GRID_SIZE; y++) {
     for (let x = 0; x < GRID_SIZE; x++) {
-      const cell = document.createElement('div');
-      cell.className = 'cell';
-      cell.dataset.x = x; cell.dataset.y = y;
-      gridEl.appendChild(cell);
+      const cellEl = cells[index(x, y)];
+      cellEl.className = 'cell';
+      const cell = state.layout[y][x];
+      cellEl.dataset.type = cell.type;
+      if (cell.type === 'wall') cellEl.classList.add('wall');
+      if (cell.type === 'node') cellEl.classList.add('node');
+      if (cell.type === 'hazard') cellEl.classList.add('hazard-seed');
     }
   }
-  gridEl.dataset.ready = '1';
-}
 
-function renderCells(state) {
-  const cells = gridEl.children;
-  for (let i = 0; i < cells.length; i++) {
-    const cell = cells[i];
-    const x = i % GRID_SIZE;
-    const y = Math.floor(i / GRID_SIZE);
-    const info = cellAt(state, x, y);
-    cell.className = 'cell ' + info.type + (info.active === false ? ' inactive' : '');
-    if (state.hazards.some((h) => h.x === x && h.y === y && h.until > state.tick)) {
-      cell.classList.add('hazard');
-    }
-  }
-}
-
-function renderEntities(state) {
-  const existing = gridEl.querySelectorAll('.entity');
-  existing.forEach((el) => el.remove());
-  const player = state.players[0];
-  const pEl = document.createElement('div');
-  pEl.className = 'entity player';
-  pEl.style.transform = `translate(${player.x * 62}px, ${player.y * 62}px)`;
-  pEl.innerHTML = '<div class="glyph">☒</div>';
-  gridEl.appendChild(pEl);
+  state.hazards.forEach((h) => {
+    const cellEl = cells[index(h.x, h.y)];
+    cellEl.classList.add('hazard');
+    cellEl.dataset.hType = h.type;
+  });
 
   state.enemies.forEach((e) => {
-    const el = document.createElement('div');
-    el.className = `entity enemy ${e.kind}`;
-    el.style.transform = `translate(${e.x * 62}px, ${e.y * 62}px)`;
-    const glyph = e.kind === 'shooter' ? '⌖' : e.kind === 'controller' ? '✛' : '▣';
-    el.innerHTML = `<div class="glyph">${glyph}</div>`;
-    gridEl.appendChild(el);
+    const cellEl = cells[index(e.x, e.y)];
+    cellEl.classList.add('enemy', e.kind);
+    if (e.telegraph) cellEl.classList.add('windup');
   });
-}
 
-function renderProjectiles(state) {
-  const existing = gridEl.querySelectorAll('.projectile');
-  existing.forEach((el) => el.remove());
-  state.projectiles.forEach((p) => {
-    const el = document.createElement('div');
-    el.className = 'projectile';
-    el.style.transform = `translate(${p.x * 62}px, ${p.y * 62}px)`;
-    gridEl.appendChild(el);
+  state.players.forEach((p) => {
+    const cellEl = cells[index(p.x, p.y)];
+    cellEl.classList.add('player');
+    if (p.status.some((s) => s.type === 'phased')) cellEl.classList.add('phased');
   });
-}
 
-export function flashCell(x, y, type = 'hit') {
-  const el = document.createElement('div');
-  el.className = 'effect-flash ' + type;
-  el.style.transform = `translate(${x * 62}px, ${y * 62}px)`;
-  effectsLayer.appendChild(el);
-  setTimeout(() => el.remove(), 300);
+  if (events) {
+    events.forEach((ev) => {
+      if (ev.type === 'hit') {
+        const target = state.enemies.find((e) => e.id === ev.target);
+        if (target) cells[index(target.x, target.y)].classList.add('flash');
+      }
+      if (ev.type === 'hit-player') {
+        state.players.forEach((p) => cells[index(p.x, p.y)].classList.add('flash-player'));
+      }
+      if (ev.type === 'hazard-arm') {
+        cells[index(ev.hazard.x, ev.hazard.y)].classList.add('hazard-arm');
+      }
+    });
+  }
+
+  gridEl.style.setProperty('--tick-progress', lerp);
 }

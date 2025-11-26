@@ -1,13 +1,19 @@
 const overlay = document.getElementById('debug-overlay');
-let enabled = false;
 
-export function toggleDebug(on) {
-  enabled = on ?? !enabled;
-  overlay.classList.toggle('hidden', !enabled);
-}
-
-export function updateDebug(state) {
-  if (!enabled) return;
-  const player = state.players[0];
-  overlay.innerHTML = `Tick: ${state.tick}<br>Player: (${player.x},${player.y}) HP:${player.hp.toFixed(1)}<br>Enemies:${state.enemies.length}<br>Last input:${JSON.stringify(state.lastInput)}<br>Tick ms:${state.lastTickDuration.toFixed(2)}`;
+export function updateDebug(state, events = []) {
+  if (!overlay) return;
+  if (!state.settings.debug) {
+    overlay.classList.add('hidden');
+    return;
+  }
+  overlay.classList.remove('hidden');
+  const lines = [
+    `tick: ${state.tick}`,
+    `wave: ${state.wave}`,
+    `enemies: ${state.enemies.length}`,
+    `player: ${state.players[0]?.x},${state.players[0]?.y}`,
+    `events: ${events?.length || 0}`,
+    `last tick: ${state.lastTickDuration.toFixed(2)}ms`,
+  ];
+  overlay.innerText = lines.join('\n');
 }
